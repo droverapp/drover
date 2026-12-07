@@ -1,0 +1,39 @@
+<div class="modal fade" tabindex="-1" role="dialog" id="toolbox-form-modal" aria-hidden="true">
+  <div class="modal-dialog" role="document">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title">Add Toolbox Item</h5>
+        <button type="button" class="close" data-dismiss="modal" aria-label="Close">
+          <span aria-hidden="true">&times;</span>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div class="form-group">
+          <label for="toolbox_title">Item Title</label>
+          <input type="text" class="form-control" id="toolbox_title" maxlength="26" placeholder="Item display title, 26 character max" />
+        </div>
+        <div class="form-group">
+          <label for="toolbox_link">Link</label>
+          <input type="text" class="form-control" id="toolbox_link" placeholder="Paste link to site or resource here" />
+        </div>
+        <div class="form-group">
+          <label for="toolbox_icon_picker">Display icon</label>
+          <div id="toolbox_icon_picker" role="iconpicker"
+               data-iconset="fontawesome5"
+               data-icon="fas fa-wrench"
+               data-rows="3"
+               data-cols="6"
+               data-footer="false"
+               data-header="true"
+               data-label-header="Browse Icons"
+               data-search="true"
+               data-search-text="Search..."></div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-dismiss="modal">Cancel</button>
+        <button type="button" id="save-toolbox-item" class="btn btn-primary">Save Toolbox Item</button>
+      </div>
+    </div>
+  </div>
+</div>

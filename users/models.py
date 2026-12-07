@@ -1,6 +1,8 @@
 import uuid
-from django.db import models
+
+from django.conf import settings
 from django.contrib.auth.models import AbstractUser
+from django.db import models
 
 
 class User(AbstractUser):
@@ -9,6 +11,7 @@ class User(AbstractUser):
     """
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     contact_number = models.CharField(max_length=20, blank=True, null=True)
+    timezone = models.CharField(max_length=64, default=settings.TIME_ZONE)
     
     def __str__(self):
         if self.first_name and self.last_name:

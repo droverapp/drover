@@ -1,32 +1,21 @@
 {% extends 'base.html' %}
 {% load static %}
+
 {% block page_css %}
-<link rel=stylesheet type=text/css href="{% static 'css/bootstrap-datetimepicker.min.css' %}">
+<link rel=stylesheet type=text/css href="{% static 'vendor/font-awesome/css/all.min.css' %}">
+<link rel=stylesheet type=text/css href="{% static 'vendor/bootstrap-iconpicker/bootstrap-iconpicker.min.css' %}">
 {% endblock %}
 {% block content %}
   {% include 'header.html' with title="Edit Group" nav_menu=True group_id=group.id page='edit' %}
   <div class="container">
     <form class="form-container edit-form" method="post">
       {% csrf_token %}
+      <input type="hidden" name="timezone" value="" />
       <h4 class="group-title">{{ group.name }}</h4>
       <div class="form-group">
         <label for="description">Edit group description:</label>
-        <script type="text/javascript" src="{% static "ckeditor/ckeditor-init.js" %}"></script>
-        <script type="text/javascript" src="{% static "ckeditor/ckeditor/ckeditor.js" %}"></script>
-        <!-- <textarea class="form-control" name="description" id="id_description" placeholder="Group Description"></textarea> -->
-        <div class="django-ckeditor-widget" data-field-id="id_description" style="display: inline-block;">
-          <textarea id="id_description" name="description" 
-            data-processed="0" 
-            data-config="{&quot;skin&quot;: &quot;moono-lisa&quot;, 
-              &quot;toolbar_Custom&quot;: [[&quot;Bold&quot;, &quot;Italic&quot;, &quot;Underline&quot;], [&quot;Link&quot;, &quot;Unlink&quot;]],
-              &quot;toolbar&quot;: &quot;Custom&quot;,
-              &quot;height&quot;: 300, &quot;width&quot;: 300,
-              &quot;filebrowserWindowWidth&quot;: 300, &quot;filebrowserWindowHeight&quot;: 300,
-              &quot;language&quot;: &quot;en-us&quot;}"
-            data-external-plugin-resources="[]"
-            data-id="id_description"
-            data-type="ckeditortype">{{ group.description|safe }}</textarea>
-        </div>
+        {{ description_form.description }}
+        {{ description_form.media }}
       </div>
       <div class="form-group">
         {% if group.image %}
@@ -55,6 +44,17 @@
           <button class="btn btn-secondary" data-toggle="modal" data-target="#event-form-modal" type="button">Add Event</button>
         </div>
       </div>
+      <div class="event-form-container">
+        <h2>Toolbox</h2>
+        <div id="toolbox-view-container">
+          {% for item in toolbox_items %}
+          {% include 'toolbox_item_view.html' with item=item %}
+          {% endfor %}
+        </div>
+        <div style="text-align: center;">
+          <button class="btn btn-secondary" id="add-toolbox-item-btn" data-toggle="modal" data-target="#toolbox-form-modal" type="button">Add Toolbox Item</button>
+        </div>
+      </div>
       <div style="text-align: center;">
         <p>If you've added or changed an event, be sure to hit "Save Changes" to save everything!</p>
         <button class="btn btn-primary" type="submit">Save Changes</button>
@@ -79,18 +79,15 @@
   </div>
   {% include 'event_form.html' %}
   {% include 'event_form_modal.html' %}
+  {% include 'toolbox_item_modal.html' %}
   {% include 'footer.html' with show_logo=True %}
 {% endblock %}
 
 {% block page_js %}
 <script src="{% static 'js/add_event.js' %}"></script>
-<script src="{% static 'js/moment-with-locales.min.js' %}"></script>
-<script src="{% static 'js/bootstrap-datetimepicker.js' %}"></script>
 <script src="{% static 'js/search_location.js' %}"></script>
+<script src="{% static 'vendor/bootstrap-iconpicker/iconset-fontawesome5-free.js' %}"></script>
+<script src="{% static 'vendor/bootstrap-iconpicker/bootstrap-iconpicker.min.js' %}"></script>
+<script src="{% static 'js/add_toolbox_item.js' %}"></script>
 
-<script type="text/javascript">
-  $(function () {
-    $('.event_datetimepicker').datetimepicker();
-  });
-</script>
 {% endblock %}

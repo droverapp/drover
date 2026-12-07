@@ -1,59 +1,95 @@
 import datetime
 import uuid
-import bleach
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from django.contrib.auth.decorators import login_required
+from django.core.exceptions import SuspiciousOperation, ValidationError
+from django.core.validators import URLValidator
 from django.db.models import (
-    Q,
+    Case,
+    CharField,
     Count,
     OuterRef,
+    Q,
     Subquery,
-    Case,
-    When,
     Value,
-    CharField,
+    When,
 )
 from django.http import Http404, HttpResponseForbidden
-from django.shortcuts import render, redirect, get_object_or_404
+from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
+from django.utils import timezone
 from django.views.decorators.http import require_http_methods
-from django.contrib.auth.decorators import login_required
+
+from shortener.utils import generate_short_url
 from users.models import User
 
+from .emails import send_invitation_email
+from .forms import DescriptionForm, EventTimeForm
 from .models import (
+    ICON_CLASS_RE,
     Group,
-    GroupMember,
     GroupEvent,
     GroupEventRSVP,
+    GroupMember,
     GroupMessage,
     GroupMessageImage,
+    ToolboxItem,
 )
-from .emails import send_invitation_email
 from .sms import send_text_message
-from shortener.utils import generate_short_url
+
+
+def _valid_tz(name):
+    if not name:
+        return None
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError):
+        return None
+
+
+def _group_tz(group):
+    return _valid_tz(getattr(group, "timezone", "")) or timezone.get_current_timezone()
+
+
+_http_url_validator = URLValidator(schemes=["http", "https"])
+
+
+def _parse_event_time(raw, tz):
+    raw = raw.strip()
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%m/%d/%Y %I:%M %p"):
+        try:
+            return timezone.make_aware(datetime.datetime.strptime(raw, fmt), tz)
+        except ValueError:
+            continue
+    raise ValueError(f"Unrecognized event_time format: {raw!r}")
 
 
 @login_required
 def create_group(request):
     if request.method == "POST":
+        browser_tz = _valid_tz(request.POST.get("timezone", ""))
         group = Group(
             name=request.POST["name"],
-            description=bleach.clean(
-                request.POST["description"],
-                tags=["p", "strong", "i", "u", "b", "em", "a"],
-            ),
+            description=request.POST["description"],
             # image=request.FILES["group_image"],
             venue=request.POST["venue"],
             owner=request.user,
+            timezone=str(browser_tz) if browser_tz else "",
         )
         group.save()
+        event_tz = browser_tz or timezone.get_current_timezone()
         group_member = GroupMember(
             user=request.user, is_admin=True, owner=True, group=group
         )
         group_member.save()
         for index in range(len(request.POST.getlist("event_name[]"))):
-            event_time = datetime.datetime.strptime(
-                request.POST.getlist("event_time[]")[index], "%m/%d/%Y %I:%M %p"
-            ).strftime("%Y-%m-%d %H:%M")
+            raw_event_time = request.POST.getlist("event_time[]")[index]
+            event_time = (
+                _parse_event_time(raw_event_time, event_tz)
+                if raw_event_time
+                else None
+            )
             event = GroupEvent(
                 name=request.POST.getlist("event_name[]")[index],
                 event_time=event_time,
@@ -66,7 +102,11 @@ def create_group(request):
             event.save()
 
         return redirect("dashboard")
-    return render(request, "create_group.html")
+    return render(
+        request,
+        "create_group.html",
+        {"event_time_form": EventTimeForm(), "description_form": DescriptionForm()},
+    )
 
 
 @login_required
@@ -78,29 +118,28 @@ def edit_group(request, group_id):
     if group_member and group_member.is_admin:
         group_members = group.members.filter(is_deleted=False).all()
         events = group.events.all().order_by("event_time")
+        toolbox_items = group.toolbox_items.all()
         if request.method == "POST":
+            browser_tz = _valid_tz(request.POST.get("timezone", ""))
+            if browser_tz:
+                group.timezone = str(browser_tz)
             # group.image = request.FILES["group_image"]
-            group.description = bleach.clean(
-                request.POST["description"],
-                tags=["p", "strong", "i", "u", "b", "em", "a"],
-            )
+            group.description = request.POST["description"]
             group.venue = request.POST["venue"]
             group.save()
+            event_tz = _group_tz(group)
 
             for index in range(len(request.POST.getlist("event_name[]"))):
-                if request.POST.getlist("event_time[]")[index]:
-                    event_time = datetime.datetime.strptime(
-                        request.POST.getlist("event_time[]")[index],
-                        "%m/%d/%Y %I:%M %p",
-                    ).strftime("%Y-%m-%d %H:%M")
+                raw_event_time = request.POST.getlist("event_time[]")[index]
+                event_time = (
+                    _parse_event_time(raw_event_time, event_tz)
+                    if raw_event_time
+                    else None
+                )
                 event_id_raw = request.POST.getlist("event_id[]")[index]
                 if not event_id_raw or event_id_raw == "0":
                     # New event: "0"/"" is the frontend sentinel
                     # (static/js/add_event.js); no UUID-pk row can match it.
-                    event_time = datetime.datetime.strptime(
-                        request.POST.getlist("event_time[]")[index],
-                        "%m/%d/%Y %I:%M %p",
-                    ).strftime("%Y-%m-%d %H:%M")
                     event = GroupEvent(
                         name=request.POST.getlist("event_name[]")[index],
                         event_time=event_time,
@@ -124,7 +163,8 @@ def edit_group(request, group_id):
                         raise Http404(f"Invalid event id: {event_id_raw!r}")
                     event = get_object_or_404(GroupEvent, id=event_id, group=group)
                     event.name = request.POST.getlist("event_name[]")[index]
-                    event.event_time = event_time
+                    if event_time is not None:
+                        event.event_time = event_time
                     event.instructions = request.POST.getlist("event_instructions[]")[
                         index
                     ]
@@ -137,13 +177,66 @@ def edit_group(request, group_id):
                     ]
                     event.save()
 
-            # Edit Old Events if changed
+            # Toolbox items: same sentinel scheme as events ("0"/"" = new).
+            toolbox_ids = request.POST.getlist("toolbox_item_id[]")
+            toolbox_titles = request.POST.getlist("toolbox_title[]")
+            toolbox_links = request.POST.getlist("toolbox_link_url[]")
+            toolbox_icons = request.POST.getlist("toolbox_icon[]")
+            for index, raw_title in enumerate(toolbox_titles):
+                title = (raw_title or "").strip()[:26]
+                if not title:
+                    continue
+                link = (
+                    toolbox_links[index] if index < len(toolbox_links) else ""
+                ).strip()
+                if "://" in link:
+                    scheme = link.split("://", 1)[0].lower()
+                    if scheme not in ("http", "https"):
+                        raise SuspiciousOperation(f"Invalid toolbox link: {link!r}")
+                elif link:
+                    link = f"https://{link}"
+                try:
+                    _http_url_validator(link)
+                except ValidationError:
+                    raise SuspiciousOperation(f"Invalid toolbox link: {link!r}")
+                if len(link) > 200:
+                    raise SuspiciousOperation("Toolbox link is too long")
+                icon = (
+                    toolbox_icons[index] if index < len(toolbox_icons) else ""
+                ).strip()
+                if not ICON_CLASS_RE.match(icon):
+                    icon = "fas fa-wrench"
+                item_id_raw = toolbox_ids[index] if index < len(toolbox_ids) else ""
+                if not item_id_raw or item_id_raw == "0":
+                    ToolboxItem.objects.create(
+                        group=group, title=title, link_url=link, icon=icon
+                    )
+                else:
+                    try:
+                        item_id = uuid.UUID(item_id_raw)
+                    except ValueError:
+                        raise Http404(f"Invalid toolbox item id: {item_id_raw!r}")
+                    item = get_object_or_404(ToolboxItem, id=item_id, group=group)
+                    item.title = title
+                    item.link_url = link
+                    item.icon = icon
+                    item.save()
 
             return redirect("view_group", group.id)
+        timezone.activate(_group_tz(group))
         return render(
             request,
             "edit_group.html",
-            {"group": group, "group_members": group_members, "events": events},
+            {
+                "group": group,
+                "group_members": group_members,
+                "events": events,
+                "toolbox_items": toolbox_items,
+                "event_time_form": EventTimeForm(),
+                "description_form": DescriptionForm(
+                    initial={"description": group.description}
+                ),
+            },
         )
     return redirect("dashboard")
 
@@ -195,6 +288,7 @@ def view_group(request, group_id):
                 ),
             )
         )
+        timezone.activate(_group_tz(group))
         return render(
             request,
             "view_group.html",
@@ -203,6 +297,7 @@ def view_group(request, group_id):
                 "is_admin": group_member.is_admin,
                 "group_members": group_members,
                 "events": events,
+                "toolbox_items": group.toolbox_items.all(),
             },
         )
     return redirect("dashboard")
@@ -215,9 +310,7 @@ def add_group_member(request, group_id):
         group=group, user=request.user, is_deleted=False
     ).first()
     if current_group_member and current_group_member.is_admin:
-        invite_url = "{}://{}{}".format(
-            request.scheme, request.get_host(), group.get_invite_url()
-        )
+        invite_url = f"{request.scheme}://{request.get_host()}{group.get_invite_url()}"
         if request.method == "POST":
             user = User.objects.filter(username=request.POST["email"]).first()
             if user:
@@ -295,7 +388,7 @@ def send_message(request, group_id):
                 message=request.POST["message"],
                 sender=request.user,
                 group=group,
-                message_time=datetime.datetime.now(),
+                message_time=timezone.now(),
                 message_type=message_type,
             )
             message.save()
@@ -503,7 +596,7 @@ def message_details(request, group_id, message_id):
                 receiver=receiver,
                 reply_to_id=message_id,
                 group=group,
-                message_time=datetime.datetime.now(),
+                message_time=timezone.now(),
                 message_type=message_type,
             )
             message.save()
@@ -554,7 +647,7 @@ def conversation_details(request, group_id, message_id):
                 receiver=receiver,
                 reply_to_id=message_id,
                 group=group,
-                message_time=datetime.datetime.now(),
+                message_time=timezone.now(),
                 message_type=message_type,
             )
             message.save()

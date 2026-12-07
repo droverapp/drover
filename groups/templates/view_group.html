@@ -1,4 +1,9 @@
 {% extends 'base.html' %}
+{% load static %}
+
+{% block page_css %}
+<link rel=stylesheet type=text/css href="{% static 'vendor/font-awesome/css/all.min.css' %}">
+{% endblock %}
 
 {% block content %}
   {% include 'header.html' with title="Details" nav_menu=True group_id=group.id page='view' %}
@@ -49,6 +54,17 @@
           </form>
         </div>
     {% endfor %}
+    {% endif %}
+    {% if toolbox_items %}
+    <h5>Toolbox:</h5>
+    <div class="toolbox-grid">
+      {% for item in toolbox_items %}
+      <a class="toolbox-tile" href="{{ item.link_url }}" target="_blank" rel="noopener noreferrer" title="{{ item.title }}">
+        <i class="{{ item.icon }} toolbox-tile-icon" aria-hidden="true"></i>
+        <span class="toolbox-tile-title">{{ item.title }}</span>
+      </a>
+      {% endfor %}
+    </div>
     {% endif %}
   </div>
   <div class="footer_content">

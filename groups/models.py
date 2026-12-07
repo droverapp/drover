@@ -1,8 +1,22 @@
+import re
 import uuid
-from django.db import models
+
 from django.conf import settings
+from django.core.exceptions import ValidationError
+from django.db import models
 from django.utils import timezone
-from ckeditor.fields import RichTextField
+from prose.fields import RichTextField
+
+ICON_CLASS_RE = re.compile(r"^fa[bsr]( fa-[a-z0-9-]+)+$")
+
+
+def validate_icon_class(value):
+    if not ICON_CLASS_RE.match(value or ""):
+        raise ValidationError(
+            "%(value)r is not a valid Font Awesome class string, "
+            "e.g. 'fas fa-wrench'.",
+            params={"value": value},
+        )
 
 
 class Group(models.Model):
@@ -14,6 +28,7 @@ class Group(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     name = models.CharField(max_length=120)
     venue = models.CharField(max_length=255, blank=True, null=True)
+    timezone = models.CharField(max_length=64, blank=True, default="")
     description = RichTextField(blank=True)
     image = models.ImageField(upload_to="images/", null=True, blank=True)
     owner = models.ForeignKey(
@@ -29,6 +44,7 @@ class Group(models.Model):
 
     def get_invite_url(self):
         from django.urls import reverse
+
         from shortener.utils import generate_short_url
 
         return generate_short_url(reverse("invite", args=[self.id]))
@@ -93,6 +109,29 @@ class GroupEvent(models.Model):
     class Meta:
         ordering = ['-event_time']
         # ordering = ['-rsvp_open']
+
+class ToolboxItem(models.Model):
+    """
+    A link shown in a group's toolbox: an icon, a title and a URL.
+    """
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    group = models.ForeignKey(
+        Group,
+        on_delete=models.CASCADE,
+        related_name='toolbox_items',
+    )
+    title = models.CharField(max_length=26)
+    link_url = models.URLField()
+    icon = models.CharField(max_length=100, validators=[validate_icon_class])
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return self.title
+
+    class Meta:
+        ordering = ['title']
+
 
 class GroupEventRSVP(models.Model):
     """

@@ -1,5 +1,5 @@
 # Makefile — convenience wrapper for common dev tasks.
-# Requires: uv (Python), Docker (for `make db-*` targets).
+# Requires: uv (Python), Docker / Podman (for `make db-*` targets).
 #
 # DB-dependent targets (migrate, dev, test, shell) list `db-up` as a
 # prerequisite. Compose tracks container state itself: `up -d --wait`
@@ -7,8 +7,9 @@
 # it is idempotent and a separate lockfile would only be able to drift.
 
 DB        := db
-PY        := uv run --group test
-PY_NO_T   := uv run
+PY_TEST   := uv run --group test
+PY        := uv run
+DOCKER    := $(shell command -v podman 2>/dev/null || docker)
 
 .PHONY: help db-up db-down db-reset migrate dev test shell check coverage
 
@@ -29,39 +30,39 @@ help:
 # Start Postgres, or block until an already-running container reports healthy.
 # Data persists in named volume `drover-pgdata`.
 db-up:
-	docker compose up -d --wait $(DB)
+	$(DOCKER) compose up -d --wait $(DB)
 
 # Stop Postgres container (data volume intact)
 db-down:
-	docker compose down
+	$(DOCKER) compose down
 
 # Wipe and recreate Postgres (destroys all data)
 db-reset:
-	docker compose down -v
-	docker compose up -d --wait $(DB)
+	$(DOCKER) compose down -v
+	$(DOCKER) compose up -d --wait $(DB)
 
 # Apply migrations
 migrate: db-up
-	$(PY_NO_T) python manage.py migrate
+	$(PY) python manage.py migrate
 
 # Run dev server
 dev: db-up
-	$(PY_NO_T) python manage.py runserver
+	$(PY) python manage.py runserver
 
 # Run tests
 test: db-up
-	$(PY) python manage.py test
+	$(PY_TEST) python manage.py test
 
 # Run pytest + Python/template coverage; SQL snapshot drift prints an inline TUI diff.
 coverage: db-up
 	TEMPLATE_DEBUG=True $(PY) coverage run -m pytest --inline-snapshot=report
-	$(PY) coverage report
-	$(PY) coverage html
+	$(PY_TEST) coverage report
+	$(PY_TEST) coverage html
 
 # Interactive shell
 shell: db-up
-	$(PY_NO_T) python manage.py shell
+	$(PY) python manage.py shell
 
 # Django system checks
 check:
-	$(PY_NO_T) python manage.py check
+	$(PY) python manage.py check
