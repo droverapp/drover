@@ -39,10 +39,29 @@ function onEventSave() {
   $('#event-form-modal').modal('hide');
 }
 
+function getFlatpickr() {
+  var input = document.getElementById('event_time');
+  var wrapper = input && input.closest('.django-flatpickr');
+  return wrapper && wrapper._flatpickr ? wrapper._flatpickr : null;
+}
+
+function setEventTime(value) {
+  var picker = getFlatpickr();
+  if (picker) {
+    if (value) {
+      picker.setDate(value, false);
+    } else {
+      picker.clear(false);
+    }
+  } else {
+    $('#event_time').val(value || '');
+  }
+}
+
 function fillEventFormModal(data) {
   $('#event_id').val(data['event-id']);
   $('#event_name').val(data['event-name']);
-  $('#event_time').val(data['event-time']);
+  setEventTime(data['event-time']);
   $('#event_venue_name').val(data['event-venue-name']);
   $('#event_venue_address').val(data['event-venue_address']);
   $('#event_venue_map').val(data['event-venue-map']);
@@ -52,7 +71,7 @@ function fillEventFormModal(data) {
 function emptyModal(data) {
   $('#event_id').val('0')
   $('#event_name').val('');
-  $('#event_time').val('');
+  setEventTime('');
   $('#event_venue_name').val('');
   $('#event_venue_address').val('');
   $('#event_venue_map').val('');
@@ -60,6 +79,7 @@ function emptyModal(data) {
 }
 
 $(document).ready(function() {
+  $('#event-form-modal').modal({ focus: false, show: false });
   $('#save-event').on('click', onEventSave);
   $('a[data-toggle=modal], button[data-toggle=modal]').on('click', emptyModal);
   $('.edit-event').on('click', function(){

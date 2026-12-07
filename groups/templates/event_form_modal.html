@@ -1,3 +1,4 @@
+{{ event_time_form.media }}
 <div class="modal fade" tabindex="-1" role="dialog" id="event-form-modal" aria-hidden="true">
   <div class="modal-dialog" role="document">
     <div class="modal-content">
@@ -13,7 +14,7 @@
           <input class="form-control" id="event_name" placeholder="Event Name" />
         </div>
         <div class="form-group">
-          <input class="form-control event_datetimepicker" id="event_time" placeholder="Event Date and Time" />
+          {{ event_time_form.event_time }}
         </div>
         <div class="form-group">
           <input class="form-control" id="event_venue_name" placeholder="Venue Name, e.g. Mom's Place"/>

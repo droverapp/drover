@@ -6,7 +6,7 @@
   <button class="btn btn-sm btn-secondary edit-event"
     data-toggle="modal" data-target="#event-form-modal" data-evt-id="{{ event.id }}"
     data-evt-name="{{ event.name }}"
-    data-evt-time="{{ event.event_time|date:'m/d/Y' }} {{ event.event_time|time:'h:i A' }}"
+    data-evt-time="{{ event.event_time|date:'Y-m-d H:i:s' }}"
     data-evt-venue-name="{{ event.venue_name }}"
     data-evt-venue-address="{{ event.venue_address }}"
     data-evt-venue-map="{{ event.venue_map_link }}"
