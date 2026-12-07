@@ -1,0 +1,13 @@
+<div class="d-flex align-items-center toolbox-item"
+     {% if item %}id="toolbox-view-{{ item.id }}"
+     data-item-id="{{ item.id }}"
+     data-item-title="{{ item.title }}"
+     data-item-link="{{ item.link_url }}"
+     data-item-icon="{{ item.icon }}"{% endif %}>
+  <i class="{{ item.icon|default:'fas fa-wrench' }} toolbox-item-icon" aria-hidden="true"></i>
+  <span class="toolbox-item-title">{{ item.title }}</span>
+  {% if item.link_url %}
+  <a class="toolbox-item-link" href="{{ item.link_url }}" target="_blank" rel="noopener noreferrer">{{ item.link_url }}</a>
+  {% endif %}
+  <button type="button" class="btn btn-sm btn-secondary edit-toolbox-item ml-auto" data-toggle="modal" data-target="#toolbox-form-modal">Edit</button>
+</div>

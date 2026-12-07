@@ -5,15 +5,18 @@ Covers status submission, membership access, rendered RSVP controls, idempotent
 updates, group-page counts, and representative SQL query shapes.
 """
 
+import datetime
 import uuid
 
 from django.contrib.auth import get_user_model
+from django.core.exceptions import ValidationError
 from django.test import Client, TestCase
 from django.urls import reverse
+from django.utils import timezone
 from inline_snapshot import snapshot
 from inline_snapshot_django import snapshot_queries
 
-from groups.models import Group, GroupMember, GroupEvent, GroupEventRSVP
+from groups.models import Group, GroupEvent, GroupEventRSVP, GroupMember, ToolboxItem
 
 User = get_user_model()
 
@@ -437,6 +440,7 @@ class RSVPFullWorkflowTest(TestCase):
                 "SELECT ... FROM shortener_shorturl WHERE ... ORDER BY ... DESC LIMIT ...",
                 "INSERT INTO shortener_shorturl (...) VALUES (...)",
                 "SELECT ... FROM groups_groupevent LEFT OUTER JOIN groups_groupeventrsvp ON ... WHERE ... GROUP BY ... ORDER BY ... ASC",
+                "SELECT ... FROM groups_toolboxitem WHERE ... ORDER BY ... ASC",
             ]
         )
 
@@ -491,3 +495,419 @@ class RSVPFullWorkflowTest(TestCase):
         self.assertEqual(
             GroupEventRSVP.objects.filter(event=event, user=user).count(), 1
         )
+
+
+class EventTimeTimezoneTests(TestCase):
+    """Event wall times are interpreted in the group's timezone, falling
+    back to the acting user's timezone, then to settings.TIME_ZONE."""
+
+    def setUp(self):
+        self.owner = User.objects.create_user(
+            username="tzowner", password="pw", timezone="America/New_York"
+        )
+        self.client.force_login(self.owner)
+        self.group = Group.objects.create(name="TZ Group", owner=self.owner)
+        GroupMember.objects.create(
+            user=self.owner, group=self.group, is_admin=True, owner=True
+        )
+
+    def _post_event(self, timezone_field=None):
+        data = {
+            "description": "d",
+            "venue": "v",
+            "event_id[]": ["0"],
+            "event_name[]": ["TZ Event"],
+            "event_time[]": ["01/15/2026 02:00 PM"],
+            "event_instructions[]": [""],
+            "event_venue_name[]": [""],
+            "event_venue_address[]": [""],
+            "event_venue_map[]": [""],
+        }
+        if timezone_field is not None:
+            data["timezone"] = timezone_field
+        return self.client.post(reverse("edit_group", args=[self.group.id]), data)
+
+    def test_wall_time_interpreted_in_user_timezone_when_group_unset(self):
+        resp = self._post_event()
+        self.assertEqual(resp.status_code, 302)
+        event = GroupEvent.objects.get(group=self.group, name="TZ Event")
+        self.assertEqual(
+            event.event_time,
+            datetime.datetime(2026, 1, 15, 19, 0, tzinfo=datetime.UTC),
+        )
+
+    def test_browser_timezone_saved_to_group_and_used(self):
+        resp = self._post_event("Asia/Tokyo")
+        self.assertEqual(resp.status_code, 302)
+        self.group.refresh_from_db()
+        self.assertEqual(self.group.timezone, "Asia/Tokyo")
+        event = GroupEvent.objects.get(group=self.group, name="TZ Event")
+        self.assertEqual(
+            event.event_time,
+            datetime.datetime(2026, 1, 15, 5, 0, tzinfo=datetime.UTC),
+        )
+
+    def test_invalid_browser_timezone_falls_back_to_user_timezone(self):
+        resp = self._post_event("Not/AZone")
+        self.assertEqual(resp.status_code, 302)
+        self.group.refresh_from_db()
+        self.assertEqual(self.group.timezone, "")
+        event = GroupEvent.objects.get(group=self.group, name="TZ Event")
+        self.assertEqual(
+            event.event_time,
+            datetime.datetime(2026, 1, 15, 19, 0, tzinfo=datetime.UTC),
+        )
+
+    def test_event_time_is_timezone_aware(self):
+        self._post_event()
+        event = GroupEvent.objects.get(group=self.group, name="TZ Event")
+        self.assertTrue(timezone.is_aware(event.event_time))
+
+
+class EmptyEventTimeTests(TestCase):
+    """Blank event_time submissions must not 500 or clobber stored values."""
+
+    def setUp(self):
+        self.owner = User.objects.create_user(
+            username="blankowner", password="pw", timezone="America/New_York"
+        )
+        self.client.force_login(self.owner)
+        self.group = Group.objects.create(name="Blank Group", owner=self.owner)
+        GroupMember.objects.create(
+            user=self.owner, group=self.group, is_admin=True, owner=True
+        )
+
+    def test_edit_group_blank_time_keeps_existing_value(self):
+        original = datetime.datetime(2026, 3, 1, 12, 0, tzinfo=datetime.UTC)
+        event = GroupEvent.objects.create(
+            group=self.group, name="Keep Me", event_time=original
+        )
+        resp = self.client.post(
+            reverse("edit_group", args=[self.group.id]),
+            {
+                "description": "d",
+                "venue": "v",
+                "event_id[]": [str(event.id)],
+                "event_name[]": ["Keep Me"],
+                "event_time[]": [""],
+                "event_instructions[]": [""],
+                "event_venue_name[]": [""],
+                "event_venue_address[]": [""],
+                "event_venue_map[]": [""],
+            },
+        )
+        self.assertEqual(resp.status_code, 302)
+        event.refresh_from_db()
+        self.assertEqual(event.event_time, original)
+
+    def test_create_group_blank_time_stores_null(self):
+        resp = self.client.post(
+            reverse("create_group"),
+            {
+                "name": "No Time Group",
+                "description": "<p>d</p>",
+                "venue": "v",
+                "event_name[]": ["Someday"],
+                "event_time[]": [""],
+                "event_instructions[]": [""],
+                "event_venue_name[]": [""],
+                "event_venue_address[]": [""],
+                "event_venue_map[]": [""],
+            },
+        )
+        self.assertEqual(resp.status_code, 302)
+        event = GroupEvent.objects.get(name="Someday")
+        self.assertIsNone(event.event_time)
+
+    def test_flatpickr_submission_format_is_parsed(self):
+        data = {
+            "description": "d",
+            "venue": "v",
+            "event_id[]": ["0"],
+            "event_name[]": ["Flatpickr Event"],
+            "event_time[]": ["2026-01-15 14:00:00"],
+            "event_instructions[]": [""],
+            "event_venue_name[]": [""],
+            "event_venue_address[]": [""],
+            "event_venue_map[]": [""],
+        }
+        resp = self.client.post(reverse("edit_group", args=[self.group.id]), data)
+        self.assertEqual(resp.status_code, 302)
+        event = GroupEvent.objects.get(group=self.group, name="Flatpickr Event")
+        self.assertEqual(
+            event.event_time,
+            datetime.datetime(2026, 1, 15, 19, 0, tzinfo=datetime.UTC),
+        )
+
+
+class DescriptionEditorTests(TestCase):
+    """Group description uses django-prose (Trix) and is sanitized on save."""
+
+    def setUp(self):
+        self.owner = User.objects.create_user(username="prosowner", password="pw")
+        self.client.force_login(self.owner)
+        self.group = Group.objects.create(
+            name="Prose Group", owner=self.owner, description="<p>old</p>"
+        )
+        GroupMember.objects.create(
+            user=self.owner, group=self.group, is_admin=True, owner=True
+        )
+
+    def test_create_group_page_renders_prose_editor(self):
+        resp = self.client.get(reverse("create_group"))
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "django-prose-editor")
+
+    def test_edit_group_page_renders_prose_editor_with_value(self):
+        resp = self.client.get(reverse("edit_group", args=[self.group.id]))
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "django-prose-editor")
+        self.assertContains(resp, "old")
+
+    def test_description_is_sanitized_on_save(self):
+        resp = self.client.post(
+            reverse("edit_group", args=[self.group.id]),
+            {
+                "description": '<p>safe</p><script>alert("xss")</script>',
+                "venue": "v",
+                "event_id[]": [],
+                "event_name[]": [],
+                "event_time[]": [],
+            },
+        )
+        self.assertEqual(resp.status_code, 302)
+        self.group.refresh_from_db()
+        self.assertNotIn("<script>", self.group.description)
+        self.assertIn("<p>safe</p>", self.group.description)
+
+
+class ProseAttachmentUploadTests(TestCase):
+    """Attachment uploads are disabled: the endpoint always returns 403."""
+
+    def test_attachment_upload_forbidden_for_logged_in_user(self):
+        user = User.objects.create_user(username="uploader", password="pw")
+        self.client.force_login(user)
+        resp = self.client.post(reverse("prose_upload_attachment"))
+        self.assertEqual(resp.status_code, 403)
+
+    def test_attachment_upload_forbidden_for_anonymous(self):
+        resp = self.client.post(reverse("prose_upload_attachment"))
+        self.assertEqual(resp.status_code, 403)
+
+
+class ToolboxItemTests(TestCase):
+    def setUp(self):
+        self.owner = User.objects.create_superuser(
+            username="toolboxadmin", password="pw", email="a@example.com"
+        )
+        self.group = Group.objects.create(name="Toolbox Group", owner=self.owner)
+        self.client.force_login(self.owner)
+
+    def test_icon_validator_accepts_valid_classes(self):
+        for icon in ["fas fa-wrench", "fab fa-github", "far fa-calendar"]:
+            item = ToolboxItem(
+                group=self.group, title="t", link_url="https://x.com", icon=icon
+            )
+            item.full_clean()
+
+    def test_icon_validator_rejects_bad_values(self):
+        for icon in [
+            "",
+            "wrench",
+            "fa fa-wrench",
+            "fas fa-wrench;drop",
+            "FAS fa-wrench",
+        ]:
+            item = ToolboxItem(
+                group=self.group, title="t", link_url="https://x.com", icon=icon
+            )
+            with self.assertRaises(ValidationError):
+                item.full_clean()
+
+    def test_title_max_length_enforced(self):
+        item = ToolboxItem(
+            group=self.group,
+            title="x" * 27,
+            link_url="https://x.com",
+            icon="fas fa-wrench",
+        )
+        with self.assertRaises(ValidationError):
+            item.full_clean()
+
+    def test_admin_add_page_renders_iconpicker(self):
+        resp = self.client.get(reverse("admin:groups_toolboxitem_add"))
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "iconpicker")
+
+    def test_admin_add_toolbox_item(self):
+        resp = self.client.post(
+            reverse("admin:groups_toolboxitem_add"),
+            {
+                "group": str(self.group.id),
+                "title": "Docs",
+                "link_url": "https://example.com",
+                "icon": "fas fa-book",
+            },
+        )
+        self.assertEqual(resp.status_code, 302)
+        item = ToolboxItem.objects.get(group=self.group)
+        self.assertEqual(item.icon, "fas fa-book")
+
+
+class ToolboxItemViewTests(TestCase):
+    def setUp(self):
+        self.owner = User.objects.create_user(username="toolboxeditor", password="pw")
+        self.client.force_login(self.owner)
+        self.group = Group.objects.create(name="Toolbox Edit Group", owner=self.owner)
+        GroupMember.objects.create(
+            user=self.owner, group=self.group, is_admin=True, owner=True
+        )
+
+    def _post(self, **toolbox):
+        data = {
+            "description": "d",
+            "venue": "v",
+            "event_id[]": [],
+            "event_name[]": [],
+            "event_time[]": [],
+        }
+        data.update(toolbox)
+        return self.client.post(reverse("edit_group", args=[self.group.id]), data)
+
+    def test_add_toolbox_item(self):
+        resp = self._post(
+            **{
+                "toolbox_item_id[]": ["0"],
+                "toolbox_title[]": ["Docs"],
+                "toolbox_link_url[]": ["https://example.com/docs"],
+                "toolbox_icon[]": ["fas fa-book"],
+            }
+        )
+        self.assertEqual(resp.status_code, 302)
+        item = ToolboxItem.objects.get(group=self.group)
+        self.assertEqual(item.title, "Docs")
+        self.assertEqual(item.link_url, "https://example.com/docs")
+        self.assertEqual(item.icon, "fas fa-book")
+
+    def test_title_is_truncated_to_26_chars(self):
+        resp = self._post(
+            **{
+                "toolbox_item_id[]": ["0"],
+                "toolbox_title[]": ["x" * 40],
+                "toolbox_link_url[]": ["https://example.com"],
+                "toolbox_icon[]": ["fas fa-wrench"],
+            }
+        )
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(ToolboxItem.objects.get(group=self.group).title, "x" * 26)
+
+    def test_link_without_scheme_gets_https(self):
+        resp = self._post(
+            **{
+                "toolbox_item_id[]": ["0"],
+                "toolbox_title[]": ["Docs"],
+                "toolbox_link_url[]": ["example.com/docs"],
+                "toolbox_icon[]": ["fas fa-book"],
+            }
+        )
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(
+            ToolboxItem.objects.get(group=self.group).link_url,
+            "https://example.com/docs",
+        )
+
+    def test_javascript_link_is_rejected(self):
+        resp = self._post(
+            **{
+                "toolbox_item_id[]": ["0"],
+                "toolbox_title[]": ["Evil"],
+                "toolbox_link_url[]": ["javascript:alert(1)"],
+                "toolbox_icon[]": ["fas fa-book"],
+            }
+        )
+        self.assertEqual(resp.status_code, 400)
+        self.assertFalse(ToolboxItem.objects.filter(group=self.group).exists())
+
+    def test_invalid_icon_falls_back_to_default(self):
+        resp = self._post(
+            **{
+                "toolbox_item_id[]": ["0"],
+                "toolbox_title[]": ["Docs"],
+                "toolbox_link_url[]": ["https://example.com"],
+                "toolbox_icon[]": ["not an icon!!"],
+            }
+        )
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(
+            ToolboxItem.objects.get(group=self.group).icon, "fas fa-wrench"
+        )
+
+    def test_edit_existing_toolbox_item(self):
+        item = ToolboxItem.objects.create(
+            group=self.group,
+            title="Old",
+            link_url="https://old.example.com",
+            icon="fas fa-book",
+        )
+        resp = self._post(
+            **{
+                "toolbox_item_id[]": [str(item.id)],
+                "toolbox_title[]": ["New Title"],
+                "toolbox_link_url[]": ["https://new.example.com"],
+                "toolbox_icon[]": ["fas fa-star"],
+            }
+        )
+        self.assertEqual(resp.status_code, 302)
+        item.refresh_from_db()
+        self.assertEqual(item.title, "New Title")
+        self.assertEqual(item.link_url, "https://new.example.com")
+        self.assertEqual(item.icon, "fas fa-star")
+
+    def test_edit_page_lists_toolbox_items(self):
+        ToolboxItem.objects.create(
+            group=self.group,
+            title="Runbook",
+            link_url="https://x.example.com",
+            icon="fas fa-book",
+        )
+        resp = self.client.get(reverse("edit_group", args=[self.group.id]))
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "Toolbox")
+        self.assertContains(resp, "Runbook")
+        self.assertContains(resp, "toolbox_icon_picker")
+
+
+class ToolboxGridDisplayTests(TestCase):
+    def setUp(self):
+        self.owner = User.objects.create_user(username="gridowner", password="pw")
+        self.client.force_login(self.owner)
+        self.group = Group.objects.create(name="Grid Group", owner=self.owner)
+        GroupMember.objects.create(
+            user=self.owner, group=self.group, is_admin=True, owner=True
+        )
+
+    def test_toolbox_items_render_as_links_on_group_page(self):
+        ToolboxItem.objects.create(
+            group=self.group,
+            title="Docs",
+            link_url="https://docs.example.com",
+            icon="fas fa-book",
+        )
+        ToolboxItem.objects.create(
+            group=self.group,
+            title="Chat",
+            link_url="https://chat.example.com",
+            icon="fas fa-comments",
+        )
+        resp = self.client.get(reverse("view_group", args=[self.group.id]))
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "toolbox-grid")
+        self.assertContains(resp, "toolbox-tile")
+        self.assertContains(resp, 'href="https://docs.example.com"')
+        self.assertContains(resp, 'target="_blank"')
+        self.assertContains(resp, "fas fa-book")
+
+    def test_no_toolbox_section_when_empty(self):
+        resp = self.client.get(reverse("view_group", args=[self.group.id]))
+        self.assertEqual(resp.status_code, 200)
+        self.assertNotContains(resp, "toolbox-grid")
