@@ -9,7 +9,7 @@
 DB        := db
 PY_TEST   := uv run --group test
 PY        := uv run
-DOCKER    := $(shell command -v podman 2>/dev/null || docker)
+DOCKER    := $(shell command -v podman 2>/dev/null || command -v docker 2>/dev/null || echo docker)
 
 .PHONY: help db-up db-down db-reset migrate dev test shell check coverage
 
@@ -55,7 +55,7 @@ test: db-up
 
 # Run pytest + Python/template coverage; SQL snapshot drift prints an inline TUI diff.
 coverage: db-up
-	TEMPLATE_DEBUG=True $(PY) coverage run -m pytest --inline-snapshot=report
+	TEMPLATE_DEBUG=True $(PY_TEST) coverage run -m pytest --inline-snapshot=report
 	$(PY_TEST) coverage report
 	$(PY_TEST) coverage html
 
