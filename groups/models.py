@@ -5,7 +5,8 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models
 from django.utils import timezone
-from prose.fields import RichTextField
+
+from .fields import GroupDescriptionField
 
 ICON_CLASS_RE = re.compile(r"^fa[bsr]( fa-[a-z0-9-]+)+$")
 
@@ -29,7 +30,7 @@ class Group(models.Model):
     name = models.CharField(max_length=120)
     venue = models.CharField(max_length=255, blank=True, null=True)
     timezone = models.CharField(max_length=64, blank=True, default="")
-    description = RichTextField(blank=True)
+    description = GroupDescriptionField(blank=True)
     image = models.ImageField(upload_to="images/", null=True, blank=True)
     owner = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -199,7 +200,7 @@ class GroupMessage(models.Model):
         related_name='messages'
     )
     subject = models.CharField(max_length=120, default='No Subject')
-    message = RichTextField(default='')
+    message = models.TextField(default='')
     status = models.CharField(choices=STATUS_CHOICES, max_length=1, default="P")
     sender = models.ForeignKey(
         settings.AUTH_USER_MODEL,
