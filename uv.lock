@@ -699,6 +699,7 @@ name = "drover"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "bleach" },
     { name = "django" },
     { name = "django-environ" },
     { name = "django-flatpickr" },
@@ -725,6 +726,7 @@ test = [
 
 [package.metadata]
 requires-dist = [
+    { name = "bleach", specifier = ">=6.2.0" },
     { name = "django", specifier = ">=5.2,<5.3" },
     { name = "django-environ", specifier = ">=0.11" },
     { name = "django-flatpickr", specifier = ">=2.1.0" },
