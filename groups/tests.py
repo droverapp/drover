@@ -16,7 +16,14 @@ from django.utils import timezone
 from inline_snapshot import snapshot
 from inline_snapshot_django import snapshot_queries
 
-from groups.models import Group, GroupEvent, GroupEventRSVP, GroupMember, ToolboxItem
+from groups.models import (
+    Group,
+    GroupEvent,
+    GroupEventRSVP,
+    GroupMember,
+    GroupMessage,
+    ToolboxItem,
+)
 
 User = get_user_model()
 
@@ -563,6 +570,51 @@ class EventTimeTimezoneTests(TestCase):
         event = GroupEvent.objects.get(group=self.group, name="TZ Event")
         self.assertTrue(timezone.is_aware(event.event_time))
 
+    def test_existing_event_keeps_instant_when_group_timezone_changes(self):
+        self.group.timezone = "America/New_York"
+        self.group.save()
+        event = GroupEvent.objects.create(
+            group=self.group,
+            name="Existing",
+            event_time=datetime.datetime(2026, 1, 15, 19, 0, tzinfo=datetime.UTC),
+        )
+
+        resp = self.client.get(reverse("edit_group", args=[self.group.id]))
+        self.assertContains(resp, 'data-evt-time="2026-01-15 14:00:00"', html=False)
+
+        resp = self.client.post(
+            reverse("edit_group", args=[self.group.id]),
+            {
+                "description": "d",
+                "venue": "v",
+                "timezone": "Asia/Tokyo",
+                "event_id[]": [str(event.id)],
+                "event_name[]": ["Existing"],
+                "event_time[]": ["2026-01-15 14:00:00"],
+                "event_instructions[]": [""],
+                "event_venue_name[]": [""],
+                "event_venue_address[]": [""],
+                "event_venue_map[]": [""],
+            },
+        )
+        self.assertEqual(resp.status_code, 302)
+        event.refresh_from_db()
+        self.assertEqual(
+            event.event_time,
+            datetime.datetime(2026, 1, 15, 19, 0, tzinfo=datetime.UTC),
+        )
+        self.group.refresh_from_db()
+        self.assertEqual(self.group.timezone, "Asia/Tokyo")
+
+    def test_overlong_browser_timezone_falls_back_to_user_timezone(self):
+        resp = self._post_event("A" * 256)
+        self.assertEqual(resp.status_code, 302)
+        event = GroupEvent.objects.get(group=self.group, name="TZ Event")
+        self.assertEqual(
+            event.event_time,
+            datetime.datetime(2026, 1, 15, 19, 0, tzinfo=datetime.UTC),
+        )
+
 
 class EmptyEventTimeTests(TestCase):
     """Blank event_time submissions must not 500 or clobber stored values."""
@@ -679,6 +731,35 @@ class DescriptionEditorTests(TestCase):
         self.group.refresh_from_db()
         self.assertNotIn("<script>", self.group.description)
         self.assertIn("<p>safe</p>", self.group.description)
+
+    def test_description_strips_active_html_and_preserves_legacy_formatting(self):
+        resp = self.client.post(
+            reverse("edit_group", args=[self.group.id]),
+            {
+                "description": (
+                    '<p><strong>bold</strong> <em>italic</em> <u>under</u> '
+                    '<b>b</b> <i>i</i> '
+                    '<a href="https://example.com" title="x">link</a></p>'
+                    '<img src="/users/logout/">'
+                    '<div class="modal-backdrop">overlay</div>'
+                    '<script>alert("xss")</script>'
+                ),
+                "venue": "v",
+                "event_id[]": [],
+                "event_name[]": [],
+                "event_time[]": [],
+            },
+        )
+        self.assertEqual(resp.status_code, 302)
+        self.group.refresh_from_db()
+        self.assertIn("<p><strong>bold</strong>", self.group.description)
+        self.assertIn("<u>under</u>", self.group.description)
+        self.assertIn("<b>b</b>", self.group.description)
+        self.assertIn("<i>i</i>", self.group.description)
+        self.assertIn('href="https://example.com"', self.group.description)
+        self.assertNotIn("<img", self.group.description)
+        self.assertNotIn("<div", self.group.description)
+        self.assertNotIn("<script>", self.group.description)
 
 
 class ProseAttachmentUploadTests(TestCase):
@@ -911,3 +992,44 @@ class ToolboxGridDisplayTests(TestCase):
         resp = self.client.get(reverse("view_group", args=[self.group.id]))
         self.assertEqual(resp.status_code, 200)
         self.assertNotContains(resp, "toolbox-grid")
+
+
+class TimezoneMiddlewareTests(TestCase):
+    def test_overlong_timezone_cookie_does_not_500(self):
+        self.client.cookies["django_timezone"] = "A" * 256
+        resp = self.client.get(reverse("login"))
+        self.assertEqual(resp.status_code, 200)
+
+
+class MessagePlainTextTests(TestCase):
+    def setUp(self):
+        self.owner = User.objects.create_user(username="messageowner", password="pw")
+        self.group = Group.objects.create(name="Messages", owner=self.owner)
+        GroupMember.objects.create(
+            user=self.owner, group=self.group, is_admin=True, owner=True
+        )
+        self.client.force_login(self.owner)
+
+    def test_message_body_is_stored_as_plain_text(self):
+        message = GroupMessage.objects.create(
+            group=self.group,
+            sender=self.owner,
+            message_type="AM",
+            message="Tom & Jerry <b>",
+        )
+        message.refresh_from_db()
+        self.assertEqual(message.message, "Tom & Jerry <b>")
+
+    def test_message_body_is_escaped_once_in_template(self):
+        message = GroupMessage.objects.create(
+            group=self.group,
+            sender=self.owner,
+            message_type="AM",
+            message="Tom & Jerry <b>",
+        )
+        resp = self.client.get(
+            reverse("conversation_details", args=[self.group.id, message.id])
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "Tom &amp; Jerry &lt;b&gt;", html=False)
+        self.assertNotContains(resp, "Tom &amp;amp; Jerry", html=False)
