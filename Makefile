@@ -11,7 +11,7 @@ PY_TEST   := uv run --group test
 PY        := uv run
 DOCKER    := $(shell command -v podman 2>/dev/null || command -v docker 2>/dev/null || echo docker)
 
-.PHONY: help db-up db-down db-reset migrate dev test shell check coverage
+.PHONY: help db-up db-down db-reset migrate migrations dev test shell check coverage
 
 # Default target: show available commands.
 help:
@@ -21,6 +21,7 @@ help:
 	@echo "  make db-down      - Stop Postgres container (data volume intact)"
 	@echo "  make db-reset     - Wipe and recreate Postgres (destroys all data)"
 	@echo "  make migrate      - Apply migrations"
+	@echo "  make migrations   - Generate migrations (ARGS='' or ARGS='groups')"
 	@echo "  make dev          - Run Django dev server"
 	@echo "  make test         - Run the test suite"
 	@echo "  make coverage     - Run tests + Python/template coverage + SQL snapshots"
@@ -44,6 +45,10 @@ db-reset:
 # Apply migrations
 migrate: db-up
 	$(PY) python manage.py migrate
+
+# Generate migrations (e.g. make migrations or make migrations ARGS="app")
+migrations:
+	$(PY) python manage.py makemigrations $(ARGS)
 
 # Run dev server
 dev: db-up
