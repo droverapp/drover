@@ -9,7 +9,7 @@ def _zoneinfo(name):
         return None
     try:
         return ZoneInfo(name)
-    except (ZoneInfoNotFoundError, ValueError):
+    except (OSError, ZoneInfoNotFoundError, ValueError):
         return None
 
 

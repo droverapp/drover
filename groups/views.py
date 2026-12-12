@@ -44,7 +44,7 @@ def _valid_tz(name):
         return None
     try:
         return ZoneInfo(name)
-    except (ZoneInfoNotFoundError, ValueError):
+    except (OSError, ZoneInfoNotFoundError, ValueError):
         return None
 
 
@@ -120,6 +120,7 @@ def edit_group(request, group_id):
         events = group.events.all().order_by("event_time")
         toolbox_items = group.toolbox_items.all()
         if request.method == "POST":
+            form_tz = _group_tz(group)
             browser_tz = _valid_tz(request.POST.get("timezone", ""))
             if browser_tz:
                 group.timezone = str(browser_tz)
@@ -131,13 +132,16 @@ def edit_group(request, group_id):
 
             for index in range(len(request.POST.getlist("event_name[]"))):
                 raw_event_time = request.POST.getlist("event_time[]")[index]
+                event_id_raw = request.POST.getlist("event_id[]")[index]
+                is_new_event = not event_id_raw or event_id_raw == "0"
                 event_time = (
-                    _parse_event_time(raw_event_time, event_tz)
+                    _parse_event_time(
+                        raw_event_time, event_tz if is_new_event else form_tz
+                    )
                     if raw_event_time
                     else None
                 )
-                event_id_raw = request.POST.getlist("event_id[]")[index]
-                if not event_id_raw or event_id_raw == "0":
+                if is_new_event:
                     # New event: "0"/"" is the frontend sentinel
                     # (static/js/add_event.js); no UUID-pk row can match it.
                     event = GroupEvent(
